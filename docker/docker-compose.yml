@@ -1,0 +1,156 @@
+# ──────────────────────────────────────────────────────────────
+# Lattice Suite — Local Production Stack
+# Replicates the cloud setup for local integration testing.
+# Usage: docker compose up -d
+# ──────────────────────────────────────────────────────────────
+
+version: "3.9"
+
+networks:
+  lattice:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  prometheus_data:
+  grafana_data:
+
+x-lattice-env: &lattice-env
+  LATTICE_ENV: local
+  POSTGRES_HOST: postgres
+  POSTGRES_PORT: "5432"
+  POSTGRES_DB: lattice
+  POSTGRES_USER: lattice_admin
+  POSTGRES_PASSWORD: lattice_local_secret
+  REDIS_ADDR: redis:6379
+
+services:
+
+  # ── Infrastructure ────────────────────────────────────────
+  postgres:
+    image: postgres:15-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: lattice
+      POSTGRES_USER: lattice_admin
+      POSTGRES_PASSWORD: lattice_local_secret
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - lattice
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lattice_admin -d lattice"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: redis-server --appendonly yes --requirepass lattice_redis_secret
+    volumes:
+      - redis_data:/data
+    networks:
+      - lattice
+    healthcheck:
+      test: ["CMD", "redis-cli", "-a", "lattice_redis_secret", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Lattice Proxy (Pillar 1) ──────────────────────────────
+  lattice-proxy:
+    image: ghcr.io/karcsihack/lattice-proxy:latest
+    restart: unless-stopped
+    environment:
+      <<: *lattice-env
+      UPSTREAM_URL: https://api.openai.com
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    networks:
+      - lattice
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── Lattice Cost (Pillar 6) ───────────────────────────────
+  lattice-cost:
+    image: ghcr.io/karcsihack/lattice-cost:latest
+    restart: unless-stopped
+    environment:
+      <<: *lattice-env
+      REDIS_ADDR: redis:6379
+      REDIS_PASSWORD: lattice_redis_secret
+      PORT: "8081"
+      UPSTREAM_URL: http://lattice-proxy:8080
+      DEFAULT_DAILY_LIMIT_USD: "50.0"
+      DEFAULT_MONTHLY_LIMIT_USD: "1000.0"
+      CHEAP_MODEL: gpt-4o-mini
+      POWERFUL_MODEL: gpt-4o
+      CACHE_TTL: 1h
+      COMPLEX_TOKEN_THRESHOLD: "500"
+    ports:
+      - "8081:8081"
+    networks:
+      - lattice
+    depends_on:
+      redis:
+        condition: service_healthy
+      lattice-proxy:
+        condition: service_healthy
+
+  # ── Lattice Dashboard (Pillar 3) ──────────────────────────
+  lattice-dashboard:
+    image: ghcr.io/karcsihack/lattice-dashboard:latest
+    restart: unless-stopped
+    environment:
+      <<: *lattice-env
+      LATTICE_PROXY_URL: http://lattice-proxy:8080
+      LATTICE_COST_URL: http://lattice-cost:8081
+      PORT: "3000"
+    ports:
+      - "3000:3000"
+    networks:
+      - lattice
+    depends_on:
+      - lattice-cost
+
+  # ── Observability ─────────────────────────────────────────
+  prometheus:
+    image: prom/prometheus:v2.48.1
+    restart: unless-stopped
+    volumes:
+      - ./docker/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.retention.time=15d"
+    ports:
+      - "9090:9090"
+    networks:
+      - lattice
+
+  grafana:
+    image: grafana/grafana:10.2.3
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: lattice_grafana_secret
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    volumes:
+      - grafana_data:/var/lib/grafana
+      - ./docker/grafana/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./docker/grafana/datasources:/etc/grafana/provisioning/datasources:ro
+    ports:
+      - "3001:3000"
+    networks:
+      - lattice
+    depends_on:
+      - prometheus

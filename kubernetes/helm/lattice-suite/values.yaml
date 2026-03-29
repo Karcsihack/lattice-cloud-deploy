@@ -1,0 +1,155 @@
+# ──────────────────────────────────────────────────────────────
+# Lattice Suite — Helm Values
+# Override any value with --set key=value or -f custom.yaml
+# ──────────────────────────────────────────────────────────────
+
+global:
+  imageRegistry: ghcr.io/karcsihack
+  imagePullPolicy: IfNotPresent
+  environment: production
+
+# ── Lattice Proxy ─────────────────────────────────────────────
+proxy:
+  enabled: true
+  image:
+    repository: lattice-proxy
+    tag: latest
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 8080
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  env:
+    UPSTREAM_URL: "https://api.openai.com"
+    PORT: "8080"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 10
+    targetCPUUtilizationPercentage: 70
+
+# ── Lattice Cost ──────────────────────────────────────────────
+cost:
+  enabled: true
+  image:
+    repository: lattice-cost
+    tag: latest
+  replicaCount: 2
+  service:
+    type: ClusterIP
+    port: 8081
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  env:
+    PORT: "8081"
+    CHEAP_MODEL: gpt-4o-mini
+    POWERFUL_MODEL: gpt-4o
+    DEFAULT_DAILY_LIMIT_USD: "50.0"
+    DEFAULT_MONTHLY_LIMIT_USD: "1000.0"
+    CACHE_TTL: "1h"
+    COMPLEX_TOKEN_THRESHOLD: "500"
+  autoscaling:
+    enabled: true
+    minReplicas: 2
+    maxReplicas: 8
+    targetCPUUtilizationPercentage: 70
+
+# ── Lattice Dashboard ─────────────────────────────────────────
+dashboard:
+  enabled: true
+  image:
+    repository: lattice-dashboard
+    tag: latest
+  replicaCount: 1
+  service:
+    type: ClusterIP
+    port: 3000
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 256Mi
+
+# ── Redis (via Bitnami subchart) ──────────────────────────────
+redis:
+  enabled: true
+  architecture: replication
+  auth:
+    enabled: true
+    existingSecret: lattice-redis-secret
+    existingSecretPasswordKey: password
+  master:
+    persistence:
+      size: 8Gi
+  replica:
+    replicaCount: 2
+    persistence:
+      size: 8Gi
+
+# ── Ingress ───────────────────────────────────────────────────
+ingress:
+  enabled: true
+  className: nginx
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt-prod
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+  hosts:
+    proxy:
+      host: proxy.lattice.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+    cost:
+      host: cost.lattice.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+    dashboard:
+      host: dashboard.lattice.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls:
+    - secretName: lattice-tls
+      hosts:
+        - proxy.lattice.example.com
+        - cost.lattice.example.com
+        - dashboard.lattice.example.com
+
+# ── Secrets (provide via --set or external secret manager) ────
+secrets:
+  redisPassword: "" # set via --set secrets.redisPassword=...
+  openaiApiKey: "" # set via --set secrets.openaiApiKey=...
+  postgresPassword: "" # set via --set secrets.postgresPassword=...
+
+# ── Service Account ───────────────────────────────────────────
+serviceAccount:
+  create: true
+  name: lattice-suite
+  annotations: {}
+
+# ── Pod Security ──────────────────────────────────────────────
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  fsGroup: 1000
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL

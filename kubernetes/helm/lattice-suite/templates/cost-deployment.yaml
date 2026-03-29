@@ -1,0 +1,103 @@
+{{- if .Values.cost.enabled -}}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "lattice-suite.fullname" . }}-cost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lattice-suite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cost
+spec:
+  {{- if not .Values.cost.autoscaling.enabled }}
+  replicas: {{ .Values.cost.replicaCount }}
+  {{- end }}
+  selector:
+    matchLabels:
+      {{- include "lattice-suite.selectorLabels" (dict "component" "cost" "root" .) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lattice-suite.selectorLabels" (dict "component" "cost" "root" .) | nindent 8 }}
+    spec:
+      serviceAccountName: {{ include "lattice-suite.serviceAccountName" . }}
+      securityContext:
+        {{- toYaml .Values.podSecurityContext | nindent 8 }}
+      containers:
+        - name: cost
+          image: {{ include "lattice-suite.image" (dict "component" .Values.cost "root" .) }}
+          imagePullPolicy: {{ .Values.global.imagePullPolicy }}
+          securityContext:
+            {{- toYaml .Values.securityContext | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.cost.service.port }}
+              protocol: TCP
+          env:
+            {{- range $key, $val := .Values.cost.env }}
+            - name: {{ $key }}
+              value: {{ $val | quote }}
+            {{- end }}
+            - name: UPSTREAM_URL
+              value: "http://{{ include "lattice-suite.fullname" . }}-proxy:{{ .Values.proxy.service.port }}"
+            - name: REDIS_ADDR
+              value: "{{ .Release.Name }}-redis-master:6379"
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: lattice-redis-secret
+                  key: password
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 15
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.cost.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "lattice-suite.fullname" . }}-cost
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "lattice-suite.labels" . | nindent 4 }}
+    app.kubernetes.io/component: cost
+spec:
+  type: {{ .Values.cost.service.type }}
+  selector:
+    {{- include "lattice-suite.selectorLabels" (dict "component" "cost" "root" .) | nindent 4 }}
+  ports:
+    - name: http
+      port: {{ .Values.cost.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- if .Values.cost.autoscaling.enabled }}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ include "lattice-suite.fullname" . }}-cost
+  namespace: {{ .Release.Namespace }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "lattice-suite.fullname" . }}-cost
+  minReplicas: {{ .Values.cost.autoscaling.minReplicas }}
+  maxReplicas: {{ .Values.cost.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ .Values.cost.autoscaling.targetCPUUtilizationPercentage }}
+{{- end }}
+{{- end }}

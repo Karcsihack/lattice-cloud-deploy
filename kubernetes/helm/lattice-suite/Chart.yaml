@@ -1,0 +1,24 @@
+apiVersion: v2
+name: lattice-suite
+description: |
+  Lattice Suite — Enterprise AI Governance Platform.
+  Deploys all pillars (Proxy, Automate, Dashboard, SDK, Shield, Cost) 
+  into a Kubernetes cluster with full observability and security controls.
+type: application
+version: 1.0.0
+appVersion: "1.0.0"
+keywords:
+  - ai
+  - llm
+  - governance
+  - security
+  - finops
+home: https://github.com/Karcsihack
+maintainers:
+  - name: Karcsihack
+    url: https://github.com/Karcsihack
+dependencies:
+  - name: redis
+    repository: https://charts.bitnami.com/bitnami
+    version: "18.x.x"
+    condition: redis.enabled
