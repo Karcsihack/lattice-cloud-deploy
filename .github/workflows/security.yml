@@ -1,0 +1,131 @@
+name: Security & Quality
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  # ──────────────────────────────────────────────────────────────
+  # 1. Secrets scanning — gitleaks
+  # ──────────────────────────────────────────────────────────────
+  secrets-scan:
+    name: Secrets Scan (gitleaks)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Run gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # ──────────────────────────────────────────────────────────────
+  # 2. Terraform IaC security — trivy
+  # ──────────────────────────────────────────────────────────────
+  terraform-scan:
+    name: Terraform IaC Scan (trivy)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cloud: [aws, azure, gcp]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan terraform/${{ matrix.cloud }} with trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: terraform/${{ matrix.cloud }}
+          format: table
+          exit-code: 1
+          severity: HIGH,CRITICAL
+          trivyignores: .trivyignore
+
+  # ──────────────────────────────────────────────────────────────
+  # 3. Terraform lint — tflint
+  # ──────────────────────────────────────────────────────────────
+  terraform-lint:
+    name: Terraform Lint (tflint)
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        cloud: [aws, azure, gcp]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.50.3
+
+      - name: Init tflint
+        run: tflint --init
+        working-directory: terraform/${{ matrix.cloud }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run tflint
+        run: tflint --format compact
+        working-directory: terraform/${{ matrix.cloud }}
+
+  # ──────────────────────────────────────────────────────────────
+  # 4. Helm chart lint
+  # ──────────────────────────────────────────────────────────────
+  helm-lint:
+    name: Helm Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.14.0
+
+      - name: Lint Helm chart
+        run: helm lint kubernetes/helm/lattice-suite --strict
+
+      - name: Render Helm templates (dry-run)
+        run: |
+          helm template lattice-suite kubernetes/helm/lattice-suite \
+            --set ingress.enabled=false \
+            > /dev/null
+
+  # ──────────────────────────────────────────────────────────────
+  # 5. Shell scripts — shellcheck
+  # ──────────────────────────────────────────────────────────────
+  shellcheck:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run ShellCheck
+        uses: ludeeus/action-shellcheck@master
+        with:
+          scandir: scripts
+          severity: warning
+
+  # ──────────────────────────────────────────────────────────────
+  # 6. Docker Compose — trivy filesystem scan
+  # ──────────────────────────────────────────────────────────────
+  docker-scan:
+    name: Docker Compose Scan (trivy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Scan docker/ folder with trivy
+        uses: aquasecurity/trivy-action@master
+        with:
+          scan-type: config
+          scan-ref: docker
+          format: table
+          exit-code: 0
+          severity: HIGH,CRITICAL
